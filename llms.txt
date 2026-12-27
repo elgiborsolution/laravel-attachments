@@ -1,0 +1,14 @@
+# elgibor-solution/laravel-attachments
+
+> Private, tenant-scoped file attachments for Eloquent models: `HasAttachments` trait (`attach()`, `attachments($collection)`, `firstAttachment()`, `detach()`, `purge()`), content-sniffed validation per collection, private disk paths `{tenant}/{yyyy}/{mm}/{ulid}`, signed expiring downloads re-authorized by tenant (`TenantResolver`) and Gate `attachments.view` (deny until defined), stream / S3 redirect / X-Accel-Redirect / X-Sendfile delivery, S3 presigned uploads, ClamAV scanning on a queue, `AttachmentsFake`. Namespace `ElgiborSolution\Attachments`.
+
+- Permission: `Attachments.Files.Create` (upload routes). App Gates: `attachments.view`, `attachments.create`.
+- Tags have no prefix.
+
+## Docs
+
+- [README](https://github.com/elgiborsolution/laravel-attachments/blob/main/README.md): install, config, PHP API, HTTP API, authorization, security notes, performance
+- [AGENTS.md](https://github.com/elgiborsolution/laravel-attachments/blob/main/AGENTS.md): concise reference for developers and AI agents
+- [OpenAPI](https://github.com/elgiborsolution/laravel-attachments/blob/main/docs/openapi.json): OpenAPI 3.1 spec of every route with request/response schemas and required permission (`x-permission`)
+- [CHANGELOG](https://github.com/elgiborsolution/laravel-attachments/blob/main/CHANGELOG.md)
+- [Config](https://github.com/elgiborsolution/laravel-attachments/blob/main/config/attachments.php)
