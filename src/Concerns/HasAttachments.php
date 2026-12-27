@@ -40,14 +40,16 @@ trait HasAttachments
     /**
      * Validate and store a file. $file: an UploadedFile, a local file path (trusted, from your code) or a
      * readable stream. $name: download name (default: the client/base name; required for useful names from streams).
+     * $tenant: default TenantResolver::current(), else this model's tenant attribute (config attachments.tenant_attribute).
      *
      * @param  UploadedFile|string|resource  $file
      *
      * @throws \ElgiborSolution\Attachments\Exceptions\AttachmentRejected
+     * @throws \ElgiborSolution\Attachments\Exceptions\TenantMismatch when this model belongs to another tenant
      */
-    public function attach($file, string $collection = 'default', ?string $name = null): Attachment
+    public function attach($file, string $collection = 'default', ?string $name = null, ?string $tenant = null): Attachment
     {
-        return app(AttachmentManager::class)->store($this, $file, $collection, $name);
+        return app(AttachmentManager::class)->store($this, $file, $collection, $name, null, $tenant);
     }
 
     /** Soft-delete one attachment of this model (by model or id). */

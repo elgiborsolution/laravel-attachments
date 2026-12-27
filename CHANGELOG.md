@@ -20,3 +20,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Commands `attachments:install`, `attachments:prune`, `attachments:rescan`.
 - `Testing\AttachmentsFake` with `assertStored()`, `assertDownloaded()`.
 - OpenAPI spec `docs/openapi.json` (`composer openapi`, `composer openapi:check`).
+- Presigned uploads go to a staging key (`_incoming/`); `complete` validates the copy, writes the final key and
+  deletes the staged object, idempotently under a row lock. S3 disks use a presigned POST whose policy fixes the
+  key and byte size.
+- `attach(..., ?string $tenant)`, config `tenant_attribute`, `Exceptions\TenantMismatch`; the upload API only
+  targets models of the current tenant; per-attachable `collections`; `max_pending_presigns`.
+- Inline previews always stream through PHP; config `redirect_ttl` (60 s) for S3 redirects.
+- `attachments:prune --older-than --pretend`; scan job `failed()` hook; index on `deleted_at`.

@@ -106,17 +106,24 @@ class ApiTest extends TestCase
 
         $id = (string) $presign->json('id');
         $a = Attachment::query()->findOrFail($id);
-        $this->assertSame('https://upload.example.test/'.$a->path, $presign->json('upload.url'));
+        $this->assertSame('https://upload.example.test/_incoming/acme/'.$a->id, $presign->json('upload.url'));
+        $this->assertStringStartsNotWith('_incoming', $a->path); // the final key is never client-writable
         $this->assertSame('PUT', $presign->json('upload.method'));
         $this->assertTrue($a->awaitingUpload());
         $user->get(app(\ElgiborSolution\Attachments\AttachmentManager::class)->temporaryUrl($a))->assertStatus(423);
 
-        Storage::disk('local')->put($a->path, Files::pdf()); // the client's PUT
+        Storage::disk('local')->put($this->staging($id), Files::pdf()); // the client's PUT
 
         $user->postJson("/api/attachments/{$id}/complete")->assertOk()
             ->assertJsonPath('mime', 'application/pdf')->assertJsonPath('sha256', hash('sha256', Files::pdf()));
         $this->assertTrue($a->fresh()?->isDownloadable());
-        $user->postJson("/api/attachments/{$id}/complete")->assertUnprocessable();
+        Storage::disk('local')->assertMissing('_incoming/acme/'.$id);
+        $this->assertSame(Files::pdf(), Storage::disk('local')->get($a->path));
+
+        // idempotent; a later write to the staging key changes nothing
+        Storage::disk('local')->put('_incoming/acme/'.$id, Files::html());
+        $user->postJson("/api/attachments/{$id}/complete")->assertOk()->assertJsonPath('sha256', hash('sha256', Files::pdf()));
+        $this->assertSame(Files::pdf(), Storage::disk('local')->get($a->path));
     }
 
     public function test_complete_rejects_spoofed_content_and_deletes_the_object(): void
@@ -127,11 +134,12 @@ class ApiTest extends TestCase
             'attachable_type' => 'post', 'attachable_id' => (string) $post->id, 'name' => 'scan.pdf', 'size' => strlen(Files::html()),
         ])->json('id');
         $a = Attachment::query()->findOrFail($id);
-        Storage::disk('local')->put($a->path, Files::html());
+        Storage::disk('local')->put($this->staging($id), Files::html());
 
         $user->postJson("/api/attachments/{$id}/complete")->assertUnprocessable();
 
         Storage::disk('local')->assertMissing($a->path);
+        Storage::disk('local')->assertMissing($this->stagingPath($a));
         $this->assertNull(Attachment::withTrashed()->find($id));
     }
 
@@ -142,7 +150,7 @@ class ApiTest extends TestCase
         $id = (string) $user->postJson('/api/attachments/presign', [
             'attachable_type' => 'post', 'attachable_id' => (string) $post->id, 'name' => 'scan.pdf', 'size' => 10,
         ])->json('id');
-        Storage::disk('local')->put(Attachment::query()->findOrFail($id)->path, Files::pdf());
+        Storage::disk('local')->put($this->staging($id), Files::pdf());
 
         $user->postJson("/api/attachments/{$id}/complete")->assertUnprocessable()
             ->assertJsonPath('message', 'The uploaded file size does not match the declared size.');
@@ -164,10 +172,20 @@ class ApiTest extends TestCase
         $id = (string) $this->actingAs($this->user('acme', 3), 'api')->postJson('/api/attachments/presign', [
             'attachable_type' => 'post', 'attachable_id' => (string) $post->id, 'name' => 'scan.pdf', 'size' => strlen(Files::pdf()),
         ])->json('id');
-        Storage::disk('local')->put(Attachment::query()->findOrFail($id)->path, Files::pdf());
+        Storage::disk('local')->put($this->staging($id), Files::pdf());
 
         $this->actingAs($this->user('acme', 4), 'api')->postJson("/api/attachments/{$id}/complete")->assertForbidden();
         $this->actingAs($this->user('globex', 5), 'api')->postJson("/api/attachments/{$id}/complete")->assertNotFound();
+    }
+
+    private function staging(string $id): string
+    {
+        return $this->stagingPath(Attachment::query()->findOrFail($id));
+    }
+
+    private function stagingPath(Attachment $a): string
+    {
+        return (string) ($a->meta['staging'] ?? '');
     }
 
     public function test_routes_can_be_disabled(): void

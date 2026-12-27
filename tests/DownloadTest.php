@@ -95,7 +95,7 @@ class DownloadTest extends TestCase
         $this->assertStringStartsWith('https://s3.example.test/files/'.$a->path.'?', $location);
         $this->assertStringContainsString('response-content-disposition=attachment', $location);
         $this->assertStringContainsString('response-content-type=application%2Fpdf', $location);
-        $this->assertStringContainsString('X-Amz-Expires=300', $location);
+        $this->assertStringContainsString('X-Amz-Expires=60', $location);
     }
 
     public function test_x_accel_redirect_and_x_sendfile_modes(): void

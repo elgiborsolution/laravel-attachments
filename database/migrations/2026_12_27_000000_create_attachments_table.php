@@ -24,7 +24,7 @@ return new class extends Migration
             $table->string('status', 16)->default('pending')->index();
             $table->json('meta')->nullable();
             $table->timestamps();
-            $table->softDeletes();
+            $table->softDeletes()->index();
 
             $table->index(['attachable_type', 'attachable_id', 'collection']);
         });

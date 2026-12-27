@@ -17,7 +17,7 @@ php artisan attachments:install && php artisan migrate
 
 | Class | Purpose |
 |---|---|
-| `Concerns\HasAttachments` | `attach(UploadedFile\|string $path\|resource $stream, string $collection = 'default', ?string $name = null): Attachment`, `attachments(?string $collection = null): AttachmentsRelation`, `firstAttachment(?string $collection = null): ?Attachment`, `detach(Attachment\|string)`, `purge(Attachment\|string)` |
+| `Concerns\HasAttachments` | `attach(UploadedFile\|string $path\|resource $stream, string $collection = 'default', ?string $name = null, ?string $tenant = null): Attachment` (tenant: arg, else `current()`, else model `tenant_attribute`; mismatch → `TenantMismatch`), `attachments(?string $collection = null): AttachmentsRelation`, `firstAttachment(?string $collection = null): ?Attachment`, `detach(Attachment\|string)`, `purge(Attachment\|string)` |
 | `Models\Attachment` | ULID `id`, `tenant_id`, morph `attachable_type`/`attachable_id` (string), `collection`, `disk`, `path`, `original_name`, `mime`, `size`, `sha256`, `uploaded_by`, `status`, `meta`, soft deletes. `STATUS_PENDING\|CLEAN\|INFECTED`, `isDownloadable()`, `awaitingUpload()`, `readStream()` (clean only; no tenant/Gate check) |
 | `AttachmentManager` (singleton) | `store()`, `presign()`, `complete()`, `temporaryUrl(Attachment, bool $inline = false, ?int $ttl = null)`, `response(Attachment, bool $inline)`, `scan()`, `detach()`, `purge()`, `rules($collection)`, `path($tenant, $id)`, static `publicDiskProblem($disk)` |
 | `Scanning\Scanner` | `scan(resource): ?string` (signature or null; `ScannerException` = no verdict). `NullScanner`, `ClamAvScanner` (clamd INSTREAM) |
@@ -33,7 +33,7 @@ Gate `attachments.view`).
 ## Config
 
 `config/attachments.php`: `disk`, `migrations`, `routes.{enabled,prefix,middleware,download_middleware,upload,presign}`,
-`permissions.create`, `attachables`, `url_ttl`, `delivery`, `x_accel_prefix`, `dedupe`, `scanner`, `clamav.*`, `queue.*`,
+`permissions.create`, `tenant_attribute`, `attachables` (class or `[model, collections]`), `max_pending_presigns`, `url_ttl`, `redirect_ttl`, `delivery`, `x_accel_prefix`, `dedupe`, `scanner`, `clamav.*`, `queue.*`,
 `denied_mimes`, `defaults`, `collections.<name>.{mimes,max_size,max_files,max_pixels,allow_svg}`.
 
 ## Permissions
@@ -59,12 +59,16 @@ collection) deny until defined (checked with `Gate::has` first, so a `Gate::befo
   on every store).
 - Download: signature, then tenant (`TenantResolver::current()` must equal `tenant_id`, else 404), then Gate (403),
   then status `clean` (423). `nosniff` always; CSP `sandbox` on inline; attachment disposition by default.
+- Presigned uploads target `_incoming/{tenant}/{ulid}` (S3: POST policy pinning key + size); `complete` validates
+  the copied bytes and writes the final key itself (row-locked, idempotent). The final key is never client-writable.
+- Inline responses always stream through PHP (nosniff + CSP sandbox); redirects only for attachment disposition.
 - Never read a whole file into memory: spool/hash/scan/stream in chunks. Listing = one indexed query; eager load = +1.
 - Scanner errors never mark a file clean.
 
 ## Working on this repo
 
-- `composer test` (Testbench; `tests/TestCase.php`; `TEST_DB_DRIVER=mysql|pgsql` for a real DB), `composer analyse`
+- `composer test` (Testbench; `tests/TestCase.php`; `TEST_DB_DRIVER=mysql|pgsql` for a real DB; `S3_TEST_ENDPOINT`
+  for `tests/S3Test.php` against real S3, `CLAMAV_SOCKET` (+ `CLAMAV_STREAM_MAX`) for real clamd; CI job `integrations`), `composer analyse`
   (PHPStan level 8, no baseline), `composer lint` (README headings + money lint), `composer bench` (performance
   group, numbers in README), `composer validate --strict`, `composer audit`.
 - `composer openapi` regenerates `docs/openapi.json` (dedoc/scramble via Testbench, `tools/openapi.php`);

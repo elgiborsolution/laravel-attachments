@@ -39,6 +39,25 @@
                 },
                 "description": "Authorization error"
             },
+            "TenantMismatch": {
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "properties": {
+                                "message": {
+                                    "description": "Error overview.",
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "message"
+                            ],
+                            "type": "object"
+                        }
+                    }
+                },
+                "description": "Authorization error"
+            },
             "ValidationException": {
                 "content": {
                     "application/json": {
@@ -394,7 +413,7 @@
                         "$ref": "#/components/responses/AuthenticationException"
                     },
                     "403": {
-                        "$ref": "#/components/responses/AuthorizationException"
+                        "$ref": "#/components/responses/TenantMismatch"
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationException"
@@ -409,7 +428,7 @@
         },
         "/api/attachments/presign": {
             "post": {
-                "description": "Requires permission: `Attachments.Files.Create`.",
+                "description": "S3 disks answer `method: POST` (multipart form: send every `fields` entry, then the `file` part; the policy\nfixes the byte size). Other disks answer `method: PUT` with `headers`. The target is a staging key.\n\nRequires permission: `Attachments.Files.Create`.",
                 "operationId": "attachments.presign",
                 "requestBody": {
                     "content": {
@@ -466,11 +485,17 @@
                                                 "id": {},
                                                 "upload": {
                                                     "properties": {
+                                                        "fields": {
+                                                            "additionalProperties": {
+                                                                "type": "string"
+                                                            },
+                                                            "type": "object"
+                                                        },
                                                         "headers": {
-                                                            "type": "string"
+                                                            "additionalProperties": {},
+                                                            "type": "object"
                                                         },
                                                         "method": {
-                                                            "const": "PUT",
                                                             "type": "string"
                                                         },
                                                         "url": {
@@ -480,7 +505,8 @@
                                                     "required": [
                                                         "method",
                                                         "url",
-                                                        "headers"
+                                                        "headers",
+                                                        "fields"
                                                     ],
                                                     "type": "object"
                                                 }
@@ -529,11 +555,17 @@
                                                 "id": {},
                                                 "upload": {
                                                     "properties": {
+                                                        "fields": {
+                                                            "additionalProperties": {
+                                                                "type": "string"
+                                                            },
+                                                            "type": "object"
+                                                        },
                                                         "headers": {
-                                                            "type": "string"
+                                                            "additionalProperties": {},
+                                                            "type": "object"
                                                         },
                                                         "method": {
-                                                            "const": "PUT",
                                                             "type": "string"
                                                         },
                                                         "url": {
@@ -543,7 +575,8 @@
                                                     "required": [
                                                         "method",
                                                         "url",
-                                                        "headers"
+                                                        "headers",
+                                                        "fields"
                                                     ],
                                                     "type": "object"
                                                 }
@@ -565,11 +598,17 @@
                                                         "id": {},
                                                         "upload": {
                                                             "properties": {
+                                                                "fields": {
+                                                                    "additionalProperties": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "type": "object"
+                                                                },
                                                                 "headers": {
-                                                                    "type": "string"
+                                                                    "additionalProperties": {},
+                                                                    "type": "object"
                                                                 },
                                                                 "method": {
-                                                                    "const": "PUT",
                                                                     "type": "string"
                                                                 },
                                                                 "url": {
@@ -579,7 +618,8 @@
                                                             "required": [
                                                                 "method",
                                                                 "url",
-                                                                "headers"
+                                                                "headers",
+                                                                "fields"
                                                             ],
                                                             "type": "object"
                                                         }
@@ -627,7 +667,7 @@
                         "$ref": "#/components/responses/ValidationException"
                     }
                 },
-                "summary": "Start a presigned upload: returns a PUT URL for the file, then call complete",
+                "summary": "Start a presigned upload, then call complete",
                 "tags": [
                     "Attachment"
                 ],
@@ -1194,7 +1234,7 @@
                         "$ref": "#/components/responses/AuthorizationException"
                     }
                 },
-                "summary": "Complete a presigned upload (only its uploader): verifies size, content type and hash",
+                "summary": "Complete a presigned upload (only its uploader): verifies size, content type and hash. Idempotent",
                 "tags": [
                     "Attachment"
                 ],

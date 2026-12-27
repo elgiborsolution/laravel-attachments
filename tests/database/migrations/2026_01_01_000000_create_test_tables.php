@@ -18,6 +18,11 @@ return new class extends Migration
             $table->string('title');
             $table->softDeletes();
         });
+        Schema::create('invoices', function (Blueprint $table) {
+            $table->id();
+            $table->string('tenant_id', 64)->nullable();
+            $table->string('title');
+        });
         Schema::create('docs', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->string('title');
@@ -27,6 +32,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('docs');
+        Schema::dropIfExists('invoices');
         Schema::dropIfExists('posts');
         Schema::dropIfExists('users');
     }

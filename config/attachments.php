@@ -7,6 +7,13 @@ return [
     'disk' => env('ATTACHMENTS_DISK', 'local'),
 
     /*
+     * Model attribute holding the tenant key. attach() stores the resolved tenant (TenantResolver::current()), or
+     * this attribute when nothing is resolved (jobs); a model of another tenant is refused. The upload API
+     * only attaches to models of the current tenant. null = models carry no tenant.
+     */
+    'tenant_attribute' => 'tenant_id',
+
+    /*
      * Load the package migration (table `attachments`). Set false after publishing it (tag attachments-migrations).
      */
     'migrations' => true,
@@ -28,18 +35,27 @@ return [
     ],
 
     /*
-     * Models the upload API may attach to: alias => model class. Empty = the upload API accepts nothing.
-     * Uploads also need the Gate `attachments.create` ($user, $model, $collection) to allow.
+     * Models the upload API may attach to: alias => model class, or alias => ['model' => class, 'collections' =>
+     * [names]] to limit the collections. Empty = the upload API accepts nothing. Uploads also need the Gate
+     * `attachments.create` ($user, $model, $collection) to allow.
      */
     'attachables' => [],
+
+    /*
+     * Unfinished presigned uploads one user may hold at once (null = no limit). They expire via attachments:prune.
+     */
+    'max_pending_presigns' => 20,
 
     /*
      * Download URLs: signed and expiring (seconds).
      */
     'url_ttl' => (int) env('ATTACHMENTS_URL_TTL', 300),
+    // Lifetime of the S3 temporary URL a download redirects to (seconds).
+    'redirect_ttl' => (int) env('ATTACHMENTS_REDIRECT_TTL', 60),
 
     /*
-     * auto: S3 disks redirect to a temporary URL, other disks stream through PHP.
+     * auto: S3 disks redirect to a temporary URL, other disks stream through PHP. Inline (image/PDF preview)
+     * responses always stream through PHP, so they keep nosniff and the CSP sandbox.
      * stream | redirect | x-accel-redirect | x-sendfile
      */
     'delivery' => env('ATTACHMENTS_DELIVERY', 'auto'),

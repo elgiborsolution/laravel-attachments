@@ -49,9 +49,12 @@ class Invoice extends Model
 | `routes.download_middleware` | `['api', 'auth:api']` | The signed download route. A browser link sends no bearer token, so use a session guard here (`['web', 'auth']`) for plain `<a href>` links, or fetch the URL with the token. |
 | `routes.upload` / `routes.presign` | `true` | Turn the upload API or the presigned flow off. |
 | `permissions.create` | `Attachments.Files.Create` | Ability for the upload routes. |
-| `attachables` | `[]` | Models the upload API may target: `alias => Model::class`. Empty means the upload API accepts nothing. |
+| `tenant_attribute` | `tenant_id` | Model attribute holding the tenant key (see "Tenants" below). `null` = models carry no tenant. |
+| `attachables` | `[]` | Models the upload API may target: `alias => Model::class`, or `alias => ['model' => Model::class, 'collections' => ['invoices']]` to limit the collections. Empty means the upload API accepts nothing. |
+| `max_pending_presigns` | `20` | Unfinished presigned uploads one user may hold (`null` = no limit). |
 | `url_ttl` | `300` (`ATTACHMENTS_URL_TTL`) | Lifetime of a download URL in seconds. |
-| `delivery` | `auto` (`ATTACHMENTS_DELIVERY`) | `auto` (S3 disks redirect, other disks stream), `stream`, `redirect`, `x-accel-redirect`, `x-sendfile`. |
+| `redirect_ttl` | `60` (`ATTACHMENTS_REDIRECT_TTL`) | Lifetime of the S3 temporary URL a download redirects to. |
+| `delivery` | `auto` (`ATTACHMENTS_DELIVERY`) | `auto` (S3 disks redirect, other disks stream), `stream`, `redirect`, `x-accel-redirect`, `x-sendfile`. Inline previews always stream through PHP. |
 | `x_accel_prefix` | `/protected-attachments` | Internal nginx location that maps to the disk root. |
 | `dedupe` | `false` | Store a file once per tenant when its content (sha256) repeats. |
 | `scanner` | `null` (`ATTACHMENTS_SCANNER`) | `null` (no scan), `clamav`, or a class implementing `Scanning\Scanner`. |
@@ -70,7 +73,7 @@ class Invoice extends Model
 
 ### Using it from PHP
 
-- `$model->attach(UploadedFile|string $path|resource $stream, string $collection = 'default', ?string $name = null): Attachment`
+- `$model->attach(UploadedFile|string $path|resource $stream, string $collection = 'default', ?string $name = null, ?string $tenant = null): Attachment`
   - A `string` is a local path. It must come from your code, never from request input.
   - For streams, pass `$name`: the package checks the extension against the sniffed type, and adds the right
     extension when the name has none.
@@ -83,8 +86,19 @@ class Invoice extends Model
 - `$attachment->isDownloadable()` and `Attachment::STATUS_PENDING|STATUS_CLEAN|STATUS_INFECTED` give the status.
 - Validation failures throw `Exceptions\AttachmentRejected` (HTTP 422, code `ATTACHMENT_REJECTED`). Downloads of a
   file that is not clean throw `Exceptions\AttachmentNotAvailable` (HTTP 423, code `ATTACHMENT_NOT_AVAILABLE`).
-- The tenant comes from `TenantResolver::current()`. In jobs and commands, wrap calls in
-  `app(TenantResolver::class)->runAs($tenant, fn () => ...)`.
+- Tenants: see below.
+
+### Tenants
+
+`attach()` stores the attachment in this tenant, in this order:
+
+1. the `$tenant` argument;
+2. `TenantResolver::current()` (the request's tenant, or `runAs()`);
+3. the model's `tenant_attribute` (`tenant_id`), so a job that forgot `runAs()` still files it under the model's
+   tenant instead of none.
+
+When the model has a tenant and the resolved tenant differs, `attach()` throws `Exceptions\TenantMismatch` (403).
+The upload API answers 404 for a target model of another tenant.
 
 ### HTTP API
 
@@ -105,12 +119,21 @@ With `ELGIBOR_RESPONSE_ENVELOPE=false` (the default), JSON bodies are the plain 
 `{"status": 200, "message": "OK", "data": {...}, "errors": null}`, and errors use the envelope with `code`
 (`ATTACHMENT_REJECTED`, `ATTACHMENT_NOT_AVAILABLE`). Downloads are never wrapped.
 
-Presigned flow (S3 disks):
+Presigned flow:
 
-1. `presign` creates a pending row and returns `{id, upload: {method: "PUT", url, headers}, expires_at}`.
-2. The client PUTs the file to that URL.
-3. `complete` checks the size against the declared one, sniffs the type, and hashes the object by streaming it.
-   If any check fails, the object and its row are deleted.
+1. `presign` creates a pending row and returns `{id, upload: {method, url, headers, fields}, expires_at}`. The
+   upload goes to a staging key under `_incoming/`, never to the final key.
+   - S3 disks: `method: "POST"`. Send a multipart form with every entry of `fields` and then the `file` part.
+     The signed policy fixes the key and the exact byte size, so S3 itself refuses other sizes.
+   - Other disks that support temporary upload URLs: `method: "PUT"` with `headers`.
+2. The client uploads the file.
+3. `complete` streams the staged object, checks its size against the declared one, sniffs the type and hashes it,
+   then writes it to the final key and deletes the staged object. The checks apply to the copy, so writing to the
+   staging key again later changes nothing. If any check fails, the staged object and the row are deleted.
+   Calling `complete` again returns the finished attachment; concurrent calls are serialized by a row lock.
+
+Unfinished uploads expire after a day through `attachments:prune`. Add an S3 lifecycle rule on the `_incoming/`
+prefix (for example, expire after 2 days) as a second line of defence.
 
 ### Download authorization (`attachments.view`)
 
@@ -122,7 +145,8 @@ your policies:
 
 ```php
 Gate::define('attachments.view', fn (User $user, Attachment $a) => $user->can('view', $a->attachable));
-Gate::define('attachments.create', fn (User $user, Model $target, string $collection) => $user->can('update', $target));
+Gate::define('attachments.create', fn (User $user, Model $target, string $collection) =>
+    $user->can('update', $target) && ($collection !== 'contracts' || $user->can('manage-contracts')));
 ```
 
 The tenant check runs before the Gate, so a file from another tenant always answers 404.
@@ -131,23 +155,30 @@ The tenant check runs before the Gate, so a file from another tenant always answ
 
 - **Content type:** the type comes from the file's content (libmagic), never from the client or the extension.
   The extension must match the detected type.
-- **Denied types:** active content types (SVG, HTML, XML, scripts, executables) are refused unless you opt in.
-  An allowed SVG is always served as a download.
+- **Denied types:** content that libmagic identifies as SVG, HTML, XML, scripts or executables is refused unless
+  you opt in, and an allowed SVG is always served as a download.
+- **Text and archives:** allowing `text/plain` accepts any text, including markup that libmagic does not
+  recognise as HTML or SVG (for example after a long prefix). Such files are still served with `nosniff` and as
+  downloads, so browsers do not render them. Office documents and other zip-based formats are detected less
+  reliably. Allowing `application/zip` accepts every zip, including Java archives and zipped HTML.
 - **Image limits:** the package reads image dimensions from the header and enforces `max_pixels`, which protects
   against decompression bombs.
 - **Storage paths:** a path is `{tenant}/{yyyy}/{mm}/{ulid}`. It never contains the client's file name, and tenant
-  keys with other characters are hashed into the path. Download names are stripped of path and control
-  characters and sent as an RFC 5987 `filename*`.
+  keys with other characters are hashed into the path. Download names are stripped of path, control and
+  bidirectional-override characters, and sent as an RFC 5987 `filename*`.
 - **Response headers:** every download sends `X-Content-Type-Options: nosniff` and `Cache-Control: private,
   no-store`. Inline display applies only to images and PDFs, and sends `Content-Security-Policy: sandbox`.
-- **S3 redirects:** the presigned URL carries the content type and disposition. Other headers depend on the
-  bucket, so keep downloads as attachments (the default) on S3.
-- **Signed URLs:** signatures cover the id and the `inline` flag, and they expire. A leaked URL is still useless
-  without an authorized session in the same tenant.
+- **S3 redirects:** downloads redirect to a short-lived (`redirect_ttl`, 60 s) presigned URL that carries the
+  content type and an `attachment` disposition. S3 cannot add `nosniff` or a CSP, so inline previews always
+  stream through PHP with both headers.
+- **Signed URLs:** the package's download URLs cover the id and the `inline` flag, expire, and need an
+  authorized session in the same tenant. The S3 URL a download redirects to works for anyone who holds it,
+  until it expires, so keep `redirect_ttl` short.
 - **Scanning:** when a scanner is on, files stay `pending` until the queued scan finishes, and only `clean`
   files are served. A scanner error retries the job; it never marks a file clean.
-- **Upload API:** the upload API only targets models listed in `attachables`, and needs both the permission and
-  the `attachments.create` Gate.
+- **Upload API:** the upload API only targets models listed in `attachables` (optionally with their allowed
+  collections) that belong to the current tenant. It also needs the permission and the `attachments.create`
+  Gate, which receives the collection.
 - **Labels:** file names are stored as plain text. Escape them when you render them.
 
 ### Scanning
@@ -156,14 +187,25 @@ Set `ATTACHMENTS_SCANNER=clamav` and point `ATTACHMENTS_CLAMAV_SOCKET` at clamd,
 are streamed to clamd in chunks (INSTREAM). After a signature update, run
 `php artisan attachments:rescan --status=clean` (`pending|clean|infected|all`).
 
+- Set clamd's `StreamMaxLength` to at least your largest `max_size`. A larger file is answered with a size
+  error, and it stays `pending`.
+- When clamd is down, the file stays `pending` and is never served, and the error is logged. On the `sync`
+  queue the upload still succeeds. Once the job runs out of retries, `failed()` logs it; queue it again with
+  `attachments:rescan`.
+
 ### Maintenance
 
 Schedule `attachments:prune`. It purges, with their files:
 
 - attachments soft-deleted more than `--days=30` days ago;
 - presigned uploads that were never completed after a day;
-- attachments whose model no longer exists (soft-deleted models count as existing; types it cannot resolve are
-  skipped). `--no-orphans` skips this step.
+- attachments whose model no longer exists, created more than `--older-than=7` days ago. Soft-deleted models
+  and rows hidden by global scopes count as existing, and types it cannot resolve are skipped. `--no-orphans`
+  skips this step.
+
+`--pretend` only counts. With database-per-tenant tenancy, run it inside each tenant (for example with
+`tenants:run`), never only in the central context: there the tenants' models do not exist, so every attachment
+would look orphaned.
 
 ## Permissions
 

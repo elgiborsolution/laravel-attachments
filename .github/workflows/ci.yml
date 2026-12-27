@@ -85,3 +85,31 @@ jobs:
       - run: composer require --dev --no-update "orchestra/testbench:^10.0"
       - run: composer update --prefer-dist --no-interaction --no-progress
       - run: composer test
+
+  integrations:
+    name: Real S3 (SeaweedFS) + clamd / PHP 8.4 / Laravel 13
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start SeaweedFS (S3) and clamd
+        run: |
+          docker run -d --name s3 -p 8333:8333 -v "$PWD/tests/Fixtures/seaweedfs-s3.json:/cfg/s3.json:ro" \
+            chrislusf/seaweedfs server -s3 -s3.config=/cfg/s3.json -dir=/data
+          docker run -d --name clamd -p 3310:3310 clamav/clamav:stable
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, fileinfo, curl, bcmath, intl
+          coverage: none
+          tools: composer:v2
+      - run: composer update --prefer-dist --no-interaction --no-progress
+      - name: Wait for S3 and clamd
+        run: |
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8333 && break; sleep 2; done
+          for i in $(seq 1 150); do docker logs clamd 2>&1 | grep -q 'clamd started' && break; sleep 2; done
+          docker logs clamd 2>&1 | grep 'clamd started'
+      - name: S3 and clamd tests
+        env:
+          S3_TEST_ENDPOINT: http://127.0.0.1:8333
+          CLAMAV_SOCKET: tcp://127.0.0.1:3310
+        run: vendor/bin/phpunit --filter 'S3Test|test_real_clamd' --fail-on-skipped

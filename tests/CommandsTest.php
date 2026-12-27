@@ -29,6 +29,7 @@ class CommandsTest extends TestCase
         $gone = Post::query()->create(['title' => 'gone']);
         $orphan = $this->attach($gone);
         $gone->forceDelete();
+        Attachment::query()->whereKey($orphan->id)->update(['created_at' => now()->subDays(8)]);
         $trashedParent = Post::query()->create(['title' => 'trashed']);
         $kept = $this->attach($trashedParent);
         $trashedParent->delete();
@@ -40,6 +41,8 @@ class CommandsTest extends TestCase
         ]);
         Attachment::query()->whereKey($stale->id)->update(['created_at' => now()->subDays(2)]);
 
+        $this->artisan('attachments:prune', ['--pretend' => true])->expectsOutput('Would purge 3 attachment(s).')->assertSuccessful();
+        $this->assertNotNull(Attachment::withTrashed()->find($old->id));
         $this->artisan('attachments:prune')->expectsOutput('Purged 3 attachment(s).')->assertSuccessful();
 
         $this->assertNotNull(Attachment::query()->find($keep->id));
@@ -62,8 +65,10 @@ class CommandsTest extends TestCase
         $b = $this->attach(Post::query()->create(['title' => 'x']));
         Post::query()->forceDelete();
 
-        $this->artisan('attachments:prune', ['--no-orphans' => true])->expectsOutput('Purged 0 attachment(s).');
-        $this->artisan('attachments:prune')->expectsOutput('Purged 1 attachment(s).');
+        $this->artisan('attachments:prune', ['--no-orphans' => true, '--older-than' => 0])->expectsOutput('Purged 0 attachment(s).');
+        $this->artisan('attachments:prune')->expectsOutput('Purged 0 attachment(s).'); // within the 7-day grace
+        $this->travel(2)->seconds();
+        $this->artisan('attachments:prune', ['--older-than' => 0])->expectsOutput('Purged 1 attachment(s).');
         $this->assertNotNull(Attachment::query()->find($a->id));
         $this->assertNull(Attachment::query()->find($b->id));
     }

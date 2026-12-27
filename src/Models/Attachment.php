@@ -78,7 +78,7 @@ class Attachment extends Model
      */
     public function readStream()
     {
-        if (! $this->isDownloadable()) {
+        if (! $this->isDownloadable() || $this->trashed()) {
             throw new AttachmentNotAvailable;
         }
         $stream = Storage::disk($this->disk)->readStream($this->path);

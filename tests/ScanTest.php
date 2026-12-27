@@ -34,7 +34,7 @@ class ScanTest extends TestCase
     {
         if (self::$clamd === null) {
             self::$port = random_int(20000, 60000);
-            self::$clamd = proc_open([PHP_BINARY, __DIR__.'/Fixtures/fake-clamd.php', (string) self::$port], [], $pipes);
+            self::$clamd = proc_open([PHP_BINARY, __DIR__.'/Fixtures/fake-clamd.php', (string) self::$port, (string) 1048576], [], $pipes);
             for ($i = 0; $i < 50 && ! @fsockopen('127.0.0.1', self::$port); $i++) {
                 usleep(100_000);
             }
@@ -58,7 +58,41 @@ class ScanTest extends TestCase
         $scanner = new ClamAvScanner($this->clamd(), 5, chunkSize: 7); // many small chunks
 
         $this->assertNull($scanner->scan($this->stream(Files::pdf())));
-        $this->assertSame('Eicar-Test-Signature', $scanner->scan($this->stream(Files::pdf().'EICAR')));
+        $this->assertSame('Eicar-Signature', $scanner->scan($this->stream(Files::pdf().'EICAR')));
+    }
+
+    public function test_clamav_size_limit_reply_is_an_error(): void
+    {
+        try {
+            (new ClamAvScanner($this->clamd(), 5))->scan($this->stream(Files::pdf(2 * 1048576)));
+            $this->fail('no error');
+        } catch (ScannerException $e) {
+            // the reply is read when it arrives before the reset; never a clean verdict either way
+            $this->assertMatchesRegularExpression('/size limit exceeded|closed the connection/', $e->getMessage());
+        }
+    }
+
+    /** Real clamd (CLAMAV_SOCKET=tcp://host:3310, e.g. the clamav/clamav image): verdicts and replies parse. */
+    public function test_real_clamd(): void
+    {
+        $socket = getenv('CLAMAV_SOCKET');
+        if (! is_string($socket) || $socket === '') {
+            $this->markTestSkipped('CLAMAV_SOCKET not set');
+        }
+        $scanner = new ClamAvScanner($socket, 30);
+        $eicar = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+
+        $this->assertNull($scanner->scan($this->stream(Files::pdf())));
+        $this->assertStringContainsStringIgnoringCase('eicar', (string) $scanner->scan($this->stream($eicar)));
+        $limit = (int) (getenv('CLAMAV_STREAM_MAX') ?: 0);
+        if ($limit > 0) {
+            try {
+                $scanner->scan($this->stream(str_repeat('A', $limit + 1048576)));
+                $this->fail('over StreamMaxLength accepted');
+            } catch (ScannerException $e) {
+                $this->assertStringContainsString('size limit exceeded', $e->getMessage());
+            }
+        }
     }
 
     public function test_clamav_unreachable_is_an_error_not_a_verdict(): void

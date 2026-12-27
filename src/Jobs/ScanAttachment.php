@@ -6,6 +6,7 @@ use ElgiborSolution\Attachments\AttachmentManager;
 use ElgiborSolution\Attachments\Models\Attachment;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Support\Facades\Log;
 
 /** Scans one attachment; retries when the scanner gives no verdict. */
 class ScanAttachment implements ShouldQueue
@@ -18,6 +19,12 @@ class ScanAttachment implements ShouldQueue
     public array $backoff = [10, 60, 300, 900];
 
     public function __construct(public string $attachmentId) {}
+
+    /** Out of retries: the file stays `pending` (never served); attachments:rescan queues it again. */
+    public function failed(?\Throwable $e): void
+    {
+        Log::error("attachments: scan of {$this->attachmentId} failed, file stays pending: ".($e?->getMessage() ?? 'unknown error'));
+    }
 
     public function handle(AttachmentManager $attachments): void
     {

@@ -25,17 +25,23 @@ class ClamAvScanner implements Scanner
 
         try {
             stream_set_timeout($connection, $this->timeout);
-            $this->write($connection, "zINSTREAM\0");
-            while (! feof($stream)) {
-                $chunk = fread($stream, max(1, $this->chunkSize));
-                if ($chunk === false) {
-                    throw new ScannerException('Could not read the file to scan.');
+            try {
+                $this->write($connection, "zINSTREAM\0");
+                while (! feof($stream)) {
+                    $chunk = fread($stream, max(1, $this->chunkSize));
+                    if ($chunk === false) {
+                        throw new ScannerException('Could not read the file to scan.');
+                    }
+                    if ($chunk !== '') {
+                        $this->write($connection, pack('N', strlen($chunk)).$chunk);
+                    }
                 }
-                if ($chunk !== '') {
-                    $this->write($connection, pack('N', strlen($chunk)).$chunk);
-                }
+                $this->write($connection, pack('N', 0));
+            } catch (ScannerException $e) {
+                // clamd stops reading past StreamMaxLength and replies "INSTREAM size limit exceeded. ERROR"
+                $early = @stream_get_contents($connection, 4096);
+                throw new ScannerException(is_string($early) && trim($early, "\0\r\n ") !== '' ? 'clamd error: '.substr(trim($early, "\0\r\n "), 0, 200) : $e->getMessage());
             }
-            $this->write($connection, pack('N', 0));
 
             $reply = stream_get_contents($connection, 4096);
             if ($reply === false || stream_get_meta_data($connection)['timed_out']) {
@@ -61,7 +67,7 @@ class ClamAvScanner implements Scanner
     {
         $length = strlen($data);
         for ($written = 0; $written < $length; $written += $n) {
-            $n = fwrite($connection, substr($data, $written));
+            $n = @fwrite($connection, substr($data, $written));
             if ($n === false || $n === 0) {
                 // clamd closes the socket early when the stream exceeds StreamMaxLength
                 throw new ScannerException('clamd closed the connection (stream size limit?).');

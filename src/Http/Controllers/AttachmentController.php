@@ -48,7 +48,10 @@ class AttachmentController extends Controller
     }
 
     /**
-     * Start a presigned upload: returns a PUT URL for the file, then call complete.
+     * Start a presigned upload, then call complete.
+     *
+     * S3 disks answer `method: POST` (multipart form: send every `fields` entry, then the `file` part; the policy
+     * fixes the byte size). Other disks answer `method: PUT` with `headers`. The target is a staging key.
      */
     public function presign(Request $request): JsonResponse
     {
@@ -62,13 +65,13 @@ class AttachmentController extends Controller
 
         return $this->json([
             'id' => $result['attachment']->getKey(),
-            'upload' => ['method' => 'PUT', 'url' => $result['url'], 'headers' => $result['headers']],
+            'upload' => ['method' => $result['method'], 'url' => $result['url'], 'headers' => $result['headers'], 'fields' => $result['fields']],
             'expires_at' => $result['expires_at'],
         ], 201);
     }
 
     /**
-     * Complete a presigned upload (only its uploader): verifies size, content type and hash.
+     * Complete a presigned upload (only its uploader): verifies size, content type and hash. Idempotent.
      */
     public function complete(Request $request, string $attachment): JsonResponse
     {
@@ -124,9 +127,14 @@ class AttachmentController extends Controller
      */
     private function target(Request $request, array $data): array
     {
-        $class = ((array) config('attachments.attachables', []))[(string) $data['attachable_type']] ?? null;
+        $entry = ((array) config('attachments.attachables', []))[(string) $data['attachable_type']] ?? null;
+        $class = is_array($entry) ? ($entry['model'] ?? null) : $entry;
         if (! is_string($class) || ! is_subclass_of($class, Model::class)) {
             throw \Illuminate\Validation\ValidationException::withMessages(['attachable_type' => 'Unknown attachable type.']);
+        }
+        $collection = (string) ($data['collection'] ?? 'default');
+        if (is_array($entry) && isset($entry['collections']) && ! in_array($collection, (array) $entry['collections'], true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['collection' => 'This collection is not allowed for this type.']);
         }
         $id = (string) $data['attachable_id'];
         try {
@@ -135,10 +143,12 @@ class AttachmentController extends Controller
         } catch (\Illuminate\Database\QueryException) {
             $model = null; // e.g. a malformed UUID on a native uuid column
         }
-        if (! $model instanceof Model) {
+        // a model of another tenant is answered like a missing one (when the model carries a tenant attribute)
+        $attribute = config('attachments.tenant_attribute', 'tenant_id');
+        if (! $model instanceof Model || (is_string($attribute) && $attribute !== '' && array_key_exists($attribute, $model->getAttributes())
+            && $this->attachments->tenantOfModel($model) !== $this->tenants->current($request))) {
             throw new ModelNotFoundException;
         }
-        $collection = (string) ($data['collection'] ?? 'default');
         if (! Gate::has('attachments.create') || Gate::forUser($request->user())->denies('attachments.create', [$model, $collection])) {
             throw new AuthorizationException;
         }

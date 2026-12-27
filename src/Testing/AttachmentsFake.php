@@ -34,14 +34,19 @@ final class AttachmentsFake extends AttachmentManager
         return $fake;
     }
 
-    public function store(Model $model, $file, string $collection = 'default', ?string $name = null, ?string $uploadedBy = null): Attachment
+    public function store(Model $model, $file, string $collection = 'default', ?string $name = null, ?string $uploadedBy = null, ?string $tenant = null): Attachment
     {
-        return $this->stored[] = parent::store($model, $file, $collection, $name, $uploadedBy);
+        return $this->stored[] = parent::store($model, $file, $collection, $name, $uploadedBy, $tenant);
     }
 
     public function complete(Attachment $attachment): Attachment
     {
-        return $this->stored[] = parent::complete($attachment);
+        $completed = parent::complete($attachment);
+        if (! in_array($completed, $this->stored, true)) {
+            $this->stored[] = $completed;
+        }
+
+        return $completed;
     }
 
     public function response(Attachment $attachment, bool $inline = false): Response

@@ -8,6 +8,7 @@ use ElgiborSolution\Attachments\Events\AttachmentScanned;
 use ElgiborSolution\Attachments\Events\AttachmentStored;
 use ElgiborSolution\Attachments\Exceptions\AttachmentNotAvailable;
 use ElgiborSolution\Attachments\Exceptions\AttachmentRejected;
+use ElgiborSolution\Attachments\Exceptions\TenantMismatch;
 use ElgiborSolution\Attachments\Jobs\ScanAttachment;
 use ElgiborSolution\Attachments\Models\Attachment;
 use ElgiborSolution\Attachments\Scanning\NullScanner;
@@ -15,9 +16,13 @@ use ElgiborSolution\Attachments\Scanning\Scanner;
 use ElgiborSolution\Support\Tenancy\TenantResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Aws\S3\PostObjectV4;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
@@ -44,14 +49,18 @@ class AttachmentManager
 
     /**
      * @param  UploadedFile|string|resource  $file  a local path must come from your code, never from user input
+     * @param  string|null  $tenant  tenant key; default TenantResolver::current(), then the model's tenant attribute
      *
      * @throws AttachmentRejected
+     * @throws TenantMismatch when the model belongs to another tenant than the resolved one
      */
-    public function store(Model $model, $file, string $collection = 'default', ?string $name = null, ?string $uploadedBy = null): Attachment
+    public function store(Model $model, $file, string $collection = 'default', ?string $name = null, ?string $uploadedBy = null, ?string $tenant = null): Attachment
     {
         $disk = $this->assertPrivateDisk();
         $rules = $this->rules($collection);
+        $tenant = $this->tenantFor($model, $tenant);
         [$local, $temporary, $clientName] = $this->localCopy($file, $rules['max_size']);
+        $written = null;
 
         try {
             $size = (int) filesize($local);
@@ -59,38 +68,34 @@ class AttachmentManager
             [$mime, $name] = $this->inspect($local, $name ?? $clientName, $rules);
             $this->checkCount($model, $collection, $rules['max_files']);
 
-            $tenant = $this->tenant();
             $sha256 = (string) hash_file('sha256', $local);
             $id = (string) Str::ulid();
-            $existing = config('attachments.dedupe') ? $this->duplicateOf($tenant, $sha256, $disk) : null;
-            $path = $existing->path ?? $this->path($tenant, $id);
+            $row = [
+                'id' => $id,
+                'tenant_id' => $tenant,
+                'attachable_type' => $model->getMorphClass(),
+                'attachable_id' => (string) $model->getKey(),
+                'collection' => $collection,
+                'disk' => $disk,
+                'original_name' => $name,
+                'mime' => $mime,
+                'size' => $size,
+                'sha256' => $sha256,
+                'uploaded_by' => $uploadedBy ?? $this->userId(),
+                'status' => $this->scanning() ? Attachment::STATUS_PENDING : Attachment::STATUS_CLEAN,
+            ];
 
-            if ($existing === null) {
-                $this->write($disk, $path, $local);
+            $attachment = config('attachments.dedupe') ? $this->createDeduplicated($row, $model, $rules['max_files']) : null;
+            if ($attachment === null) {
+                $written = $row['path'] = $this->path($tenant, $id);
+                $this->write($disk, $written, $local);
+                $attachment = $this->createCounted($row, $model, $rules['max_files']) ?? throw new \LogicException('Attachment not created.');
             }
-
-            try {
-                $attachment = Attachment::query()->create([
-                    'id' => $id,
-                    'tenant_id' => $tenant,
-                    'attachable_type' => $model->getMorphClass(),
-                    'attachable_id' => (string) $model->getKey(),
-                    'collection' => $collection,
-                    'disk' => $disk,
-                    'path' => $path,
-                    'original_name' => $name,
-                    'mime' => $mime,
-                    'size' => $size,
-                    'sha256' => $sha256,
-                    'uploaded_by' => $uploadedBy ?? $this->userId(),
-                    'status' => $this->scanning() ? Attachment::STATUS_PENDING : Attachment::STATUS_CLEAN,
-                ]);
-            } catch (\Throwable $e) {
-                if ($existing === null) {
-                    Storage::disk($disk)->delete($path);
-                }
-                throw $e;
+        } catch (\Throwable $e) {
+            if ($written !== null) {
+                Storage::disk($disk)->delete($written);
             }
+            throw $e;
         } finally {
             if ($temporary) {
                 @unlink($local);
@@ -103,27 +108,44 @@ class AttachmentManager
     }
 
     /**
-     * Start a presigned (direct-to-S3) upload: a pending row awaiting the object, and the PUT URL.
+     * Start a direct-to-S3 upload: a pending row and an upload target for a STAGING key (`_incoming/...`).
+     * The final key is never client-writable: complete() validates the staged object and copies it.
+     * S3 disks get a presigned POST whose policy fixes the exact byte size; other disks a presigned PUT.
      *
-     * @return array{attachment: Attachment, url: string, headers: array<string, mixed>, expires_at: string}
+     * @return array{attachment: Attachment, method: string, url: string, headers: array<string, mixed>, fields: array<string, string>, expires_at: string}
      */
-    public function presign(Model $model, string $collection, string $name, int $size, ?string $uploadedBy = null): array
+    public function presign(Model $model, string $collection, string $name, int $size, ?string $uploadedBy = null, ?string $tenant = null): array
     {
         $disk = $this->assertPrivateDisk();
         $adapter = Storage::disk($disk);
-        if (! $adapter->providesTemporaryUploadUrls()) {
+        $post = $adapter instanceof AwsS3V3Adapter;
+        if (! $post && ! $adapter->providesTemporaryUploadUrls()) {
             throw new AttachmentRejected('Presigned uploads are not supported by the attachments disk.');
         }
         $rules = $this->rules($collection);
         $this->checkSize($size, $rules['max_size']);
         $name = $this->safeName($name);
+        $tenant = $this->tenantFor($model, $tenant);
         $this->checkCount($model, $collection, $rules['max_files']);
+        $uploadedBy ??= $this->userId();
+        $this->checkPendingPresigns($uploadedBy);
 
-        $tenant = $this->tenant();
         $id = (string) Str::ulid();
-        $path = $this->path($tenant, $id);
+        $staging = '_incoming/'.$this->tenantSegment($tenant).'/'.$id;
         $expires = now()->addSeconds($this->ttl());
-        $upload = $adapter->temporaryUploadUrl($path, $expires);
+
+        if ($post) {
+            $config = $adapter->getConfig();
+            $form = new PostObjectV4($adapter->getClient(), (string) $config['bucket'], ['key' => $adapter->path($staging)], [
+                ['bucket' => (string) $config['bucket']],
+                ['eq', '$key', $adapter->path($staging)],
+                ['content-length-range', $size, $size],
+            ], '+'.$this->ttl().' seconds');
+            $upload = ['method' => 'POST', 'url' => (string) $form->getFormAttributes()['action'], 'headers' => [], 'fields' => $form->getFormInputs()];
+        } else {
+            $put = $adapter->temporaryUploadUrl($staging, $expires);
+            $upload = ['method' => 'PUT', 'url' => (string) $put['url'], 'headers' => (array) $put['headers'], 'fields' => []];
+        }
 
         $attachment = Attachment::query()->create([
             'id' => $id,
@@ -132,58 +154,84 @@ class AttachmentManager
             'attachable_id' => (string) $model->getKey(),
             'collection' => $collection,
             'disk' => $disk,
-            'path' => $path,
+            'path' => $this->path($tenant, $id),
             'original_name' => $name,
-            'uploaded_by' => $uploadedBy ?? $this->userId(),
+            'uploaded_by' => $uploadedBy,
             'status' => Attachment::STATUS_PENDING,
-            'meta' => ['awaiting_upload' => true, 'expected_size' => $size],
+            'meta' => ['awaiting_upload' => true, 'expected_size' => $size, 'staging' => $staging],
         ]);
 
-        return ['attachment' => $attachment, 'url' => $upload['url'], 'headers' => $upload['headers'], 'expires_at' => $expires->toIso8601String()];
+        return ['attachment' => $attachment] + $upload + ['expires_at' => $expires->toIso8601String()];
     }
 
     /**
-     * Finish a presigned upload: check size, sniff the content type and hash the object by streaming it.
-     * A rejected object is deleted with its row.
+     * Finish a presigned upload: stream the staged object, check size, sniff, hash, write it to the final key and
+     * delete the staging object. Idempotent (a completed upload is returned as is) and serialized by a row lock.
+     * A rejected upload is deleted with its row.
      *
      * @throws AttachmentRejected
      */
     public function complete(Attachment $attachment): Attachment
     {
-        if (! $attachment->awaitingUpload()) {
-            throw new AttachmentRejected('The upload is already completed.');
-        }
-        $storage = Storage::disk($attachment->disk);
-        $rules = $this->rules($attachment->collection);
         $local = null;
+        $written = null;
+        $staging = null;
+        $storage = Storage::disk($attachment->disk);
 
         try {
-            if (! $storage->exists($attachment->path)) {
-                throw new AttachmentRejected('The uploaded file was not found.');
-            }
-            $size = $storage->size($attachment->path);
-            $this->checkSize($size, $rules['max_size']);
-            if ($size !== (int) ($attachment->meta['expected_size'] ?? -1)) {
-                throw new AttachmentRejected('The uploaded file size does not match the declared size.');
-            }
-            $stream = $storage->readStream($attachment->path);
-            if (! is_resource($stream)) {
-                throw new AttachmentRejected('The uploaded file was not found.');
-            }
-            [$local] = $this->spool($stream, $rules['max_size']);
-            [$mime, $name] = $this->inspect($local, $attachment->original_name, $rules);
+            $result = DB::connection($attachment->getConnectionName())->transaction(function () use ($attachment, $storage, &$local, &$written, &$staging) {
+                $locked = Attachment::query()->whereKey($attachment->getKey())->lockForUpdate()->first();
+                if ($locked === null) {
+                    throw new AttachmentRejected('The upload was not found.');
+                }
+                if (! $locked->awaitingUpload()) {
+                    return [$locked, false]; // already completed: idempotent
+                }
+                $staging = (string) ($locked->meta['staging'] ?? '');
+                $rules = $this->rules($locked->collection);
+                if ($staging === '' || ! $storage->exists($staging)) {
+                    $staging = null;
+                    throw new AttachmentRejected('The uploaded file was not found.');
+                }
+                $size = $storage->size($staging);
+                $this->checkSize($size, $rules['max_size']);
+                if ($size !== (int) ($locked->meta['expected_size'] ?? -1)) {
+                    throw new AttachmentRejected('The uploaded file size does not match the declared size.');
+                }
+                $stream = $storage->readStream($staging);
+                if (! is_resource($stream)) {
+                    throw new AttachmentRejected('The uploaded file was not found.');
+                }
+                try {
+                    [$local] = $this->spool($stream, $rules['max_size']);
+                } finally {
+                    fclose($stream);
+                }
+                [$mime, $name] = $this->inspect($local, $locked->original_name, $rules);
+                // validate the bytes we copied, never the staging key again: the client can still write to it
+                $this->write($locked->disk, $written = $locked->path, $local);
 
-            $attachment->forceFill([
-                'mime' => $mime,
-                'size' => $size,
-                'original_name' => $name,
-                'sha256' => hash_file('sha256', $local),
-                'status' => $this->scanning() ? Attachment::STATUS_PENDING : Attachment::STATUS_CLEAN,
-                'meta' => null,
-            ])->save();
-        } catch (AttachmentRejected $e) {
-            $storage->delete($attachment->path);
-            $attachment->forceDelete();
+                $locked->forceFill([
+                    'mime' => $mime,
+                    'size' => $size,
+                    'original_name' => $name,
+                    'sha256' => hash_file('sha256', $local),
+                    'status' => $this->scanning() ? Attachment::STATUS_PENDING : Attachment::STATUS_CLEAN,
+                    'meta' => null,
+                ])->save();
+
+                return [$locked, true];
+            });
+        } catch (\Throwable $e) {
+            if ($written !== null) {
+                $storage->delete($written);
+            }
+            if ($e instanceof AttachmentRejected) {
+                if ($staging !== null) {
+                    $storage->delete($staging);
+                }
+                Attachment::query()->whereKey($attachment->getKey())->forceDelete();
+            }
             throw $e;
         } finally {
             if ($local !== null) {
@@ -191,9 +239,13 @@ class AttachmentManager
             }
         }
 
-        $this->stored($attachment);
+        [$completed, $fresh] = $result;
+        if ($fresh) {
+            $storage->delete((string) $staging);
+            $this->stored($completed);
+        }
 
-        return $attachment;
+        return $completed;
     }
 
     /** Signed, expiring download URL. $inline only takes effect for images (not SVG) and PDFs. */
@@ -208,6 +260,7 @@ class AttachmentManager
 
     /**
      * The download response. Callers must have authorized the request (tenant + Gate); the route does.
+     * Inline responses always stream through PHP (an S3 redirect cannot carry nosniff or the CSP sandbox).
      *
      * @throws AttachmentNotAvailable
      */
@@ -229,10 +282,11 @@ class AttachmentManager
             $headers['Content-Security-Policy'] = 'sandbox';
         }
         $storage = Storage::disk($attachment->disk);
+        $mode = $this->delivery($attachment->disk);
 
-        switch ($this->delivery($attachment->disk)) {
+        switch ($inline && $mode === 'redirect' ? 'stream' : $mode) {
             case 'redirect':
-                $url = $storage->temporaryUrl($attachment->path, now()->addSeconds($this->ttl()), [
+                $url = $storage->temporaryUrl($attachment->path, now()->addSeconds(max(1, (int) config('attachments.redirect_ttl', 60))), [
                     'ResponseContentType' => $mime,
                     'ResponseContentDisposition' => $disposition,
                 ]);
@@ -285,19 +339,30 @@ class AttachmentManager
         Event::dispatch(new AttachmentDeleted($attachment, false));
     }
 
-    /** Delete the row and the file (the file stays while a deduplicated row still points at it). */
+    /**
+     * Delete the row and the file (the file stays while a deduplicated row still points at it), plus any staged
+     * presigned upload. The row is deleted under a lock first, so a concurrent dedupe either sees it (and its row
+     * keeps the file) or writes its own file.
+     */
     public function purge(Attachment $attachment): void
     {
+        DB::connection($attachment->getConnectionName())->transaction(function () use ($attachment) {
+            Attachment::withTrashed()->whereKey($attachment->getKey())->lockForUpdate()->first();
+            Attachment::withTrashed()->whereKey($attachment->getKey())->forceDelete();
+        });
+        $storage = Storage::disk($attachment->disk);
+        if (is_string($staging = $attachment->meta['staging'] ?? null)) {
+            $storage->delete($staging);
+        }
         $shared = $attachment->sha256 !== null && Attachment::withTrashed()
             ->where('sha256', $attachment->sha256)
             ->where('disk', $attachment->disk)
             ->where('path', $attachment->path)
-            ->whereKeyNot($attachment->getKey())
             ->exists();
         if (! $shared) {
-            Storage::disk($attachment->disk)->delete($attachment->path);
+            $storage->delete($attachment->path);
         }
-        $attachment->forceDelete();
+        $attachment->exists = false;
         Event::dispatch(new AttachmentDeleted($attachment, true));
     }
 
@@ -403,7 +468,8 @@ class AttachmentManager
     {
         $name = str_replace('\\', '/', $name);
         $name = basename($name);
-        $name = (string) preg_replace('/[\x00-\x1F\x7F"\/]+/u', '', $name) ?: '';
+        // control, quote, slash, bidi overrides/isolates and line/paragraph separators (spoof "fdp.exe" as "exe.pdf")
+        $name = (string) preg_replace('/[\x00-\x1F\x7F"\/\x{0085}\x{200E}\x{200F}\x{2028}\x{2029}\x{202A}-\x{202E}\x{2066}-\x{2069}]+/u', '', $name);
         $name = trim($name, " .\t");
         if (! mb_check_encoding($name, 'UTF-8')) {
             $name = '';
@@ -497,18 +563,77 @@ class AttachmentManager
         }
     }
 
+    /** Pre-check (cheap); createCounted() re-counts under a lock. Unfinished presigned uploads do not count. */
     protected function checkCount(Model $model, string $collection, ?int $maxFiles): void
     {
-        if ($maxFiles === null) {
-            return;
+        if ($maxFiles !== null && $this->countFiles($model, $collection) >= $maxFiles) {
+            throw new AttachmentRejected("This collection holds at most {$maxFiles} files.");
         }
-        $count = Attachment::query()
+    }
+
+    protected function countFiles(Model $model, string $collection): int
+    {
+        return Attachment::query()
             ->where('attachable_type', $model->getMorphClass())
             ->where('attachable_id', (string) $model->getKey())
             ->where('collection', $collection)
+            ->whereNotNull('sha256')
             ->count();
-        if ($count >= $maxFiles) {
-            throw new AttachmentRejected("This collection holds at most {$maxFiles} files.");
+    }
+
+    /**
+     * Insert the row; with max_files, count and insert while holding a lock on the parent row, so concurrent
+     * uploads to one model cannot both pass the limit.
+     *
+     * @param  array<string, mixed>  $row
+     */
+    protected function createCounted(array $row, Model $model, ?int $maxFiles, ?\Closure $before = null): ?Attachment
+    {
+        return DB::connection((new Attachment)->getConnectionName())->transaction(function () use ($row, $model, $maxFiles, $before) {
+            if ($maxFiles !== null) {
+                $model->newQueryWithoutScopes()->whereKey($model->getKey())->lockForUpdate()->first();
+                $this->checkCount($model, (string) $row['collection'], $maxFiles);
+            }
+            if ($before !== null && ($row = $before($row)) === null) {
+                return null;
+            }
+
+            return Attachment::query()->create($row);
+        });
+    }
+
+    /**
+     * Reuse the file of an existing live row with the same content in the same tenant. The row is locked while
+     * the new row is inserted, so purge() (which deletes under the same lock) cannot remove the file in between.
+     *
+     * @param  array<string, mixed>  $row
+     */
+    protected function createDeduplicated(array $row, Model $model, ?int $maxFiles): ?Attachment
+    {
+        return $this->createCounted($row, $model, $maxFiles, function (array $row) {
+            $existing = Attachment::query()
+                ->where('sha256', $row['sha256'])
+                ->where('disk', $row['disk'])
+                ->where('tenant_id', $row['tenant_id'])
+                ->lockForUpdate()
+                ->first();
+            if ($existing === null || ! Storage::disk((string) $row['disk'])->exists($existing->path)) {
+                return null;
+            }
+
+            return ['path' => $existing->path] + $row;
+        });
+    }
+
+    protected function checkPendingPresigns(?string $uploadedBy): void
+    {
+        $max = config('attachments.max_pending_presigns', 20);
+        if ($max === null || $uploadedBy === null) {
+            return;
+        }
+        $pending = Attachment::query()->whereNull('sha256')->where('uploaded_by', $uploadedBy)->count();
+        if ($pending >= (int) $max) {
+            throw new AttachmentRejected('Too many unfinished uploads; complete or wait for them to expire.');
         }
     }
 
@@ -529,35 +654,62 @@ class AttachmentManager
         }
     }
 
-    protected function duplicateOf(?string $tenant, string $sha256, string $disk): ?Attachment
-    {
-        return Attachment::withTrashed()
-            ->where('sha256', $sha256)
-            ->where('disk', $disk)
-            ->where('tenant_id', $tenant)
-            ->first();
-    }
-
     /** {tenant or _}/{yyyy}/{mm}/{ulid}: no client-supplied text in the path. */
     public function path(?string $tenant, string $id): string
     {
-        $segment = match (true) {
+        return $this->tenantSegment($tenant).'/'.now()->format('Y/m').'/'.$id;
+    }
+
+    protected function tenantSegment(?string $tenant): string
+    {
+        return match (true) {
             $tenant === null || $tenant === '' => '_',
             preg_match('/^[A-Za-z0-9_-]{1,64}$/', $tenant) === 1 => $tenant,
             default => 'h-'.substr(hash('sha256', $tenant), 0, 32),
         };
+    }
 
-        return $segment.'/'.now()->format('Y/m').'/'.$id;
+    /** The model's tenant (config attachments.tenant_attribute), or null when it has none. */
+    public function tenantOfModel(Model $model): ?string
+    {
+        $attribute = config('attachments.tenant_attribute', 'tenant_id');
+        $value = is_string($attribute) && $attribute !== '' ? $model->getAttribute($attribute) : null;
+
+        return $value === null || $value === '' ? null : (string) $value;
+    }
+
+    /**
+     * Tenant for a new attachment: explicit, else TenantResolver::current(), else the model's tenant attribute.
+     * A model that belongs to another tenant than the resolved one is refused.
+     */
+    protected function tenantFor(Model $model, ?string $tenant): ?string
+    {
+        $tenant ??= $this->tenant();
+        $own = $this->tenantOfModel($model);
+        if ($own === null) {
+            return $tenant;
+        }
+        if ($tenant !== null && $tenant !== $own) {
+            throw new TenantMismatch('The model belongs to another tenant.');
+        }
+
+        return $own;
     }
 
     protected function stored(Attachment $attachment): void
     {
         Event::dispatch(new AttachmentStored($attachment));
-        if ($attachment->status === Attachment::STATUS_PENDING) {
+        if ($attachment->status !== Attachment::STATUS_PENDING) {
+            return;
+        }
+        try {
             Bus::dispatch((new ScanAttachment($attachment->getKey()))
                 ->onConnection(config('attachments.queue.connection'))
                 ->onQueue(config('attachments.queue.name'))
                 ->afterCommit());
+        } catch (\Throwable $e) {
+            // sync queue: the file is stored and stays pending (never served); attachments:rescan retries
+            Log::warning('attachments: scan of '.$attachment->getKey().' failed, file stays pending: '.$e->getMessage());
         }
     }
 
