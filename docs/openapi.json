@@ -1,0 +1,1282 @@
+{
+    "components": {
+        "responses": {
+            "AuthenticationException": {
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "properties": {
+                                "message": {
+                                    "description": "Error overview.",
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "message"
+                            ],
+                            "type": "object"
+                        }
+                    }
+                },
+                "description": "Unauthenticated"
+            },
+            "AuthorizationException": {
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "properties": {
+                                "message": {
+                                    "description": "Error overview.",
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "message"
+                            ],
+                            "type": "object"
+                        }
+                    }
+                },
+                "description": "Authorization error"
+            },
+            "ValidationException": {
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "properties": {
+                                "errors": {
+                                    "additionalProperties": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    },
+                                    "description": "A detailed description of each field that failed validation.",
+                                    "type": "object"
+                                },
+                                "message": {
+                                    "description": "Errors overview.",
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "message",
+                                "errors"
+                            ],
+                            "type": "object"
+                        }
+                    }
+                },
+                "description": "Validation error"
+            }
+        },
+        "securitySchemes": {
+            "bearerAuth": {
+                "scheme": "bearer",
+                "type": "http"
+            }
+        }
+    },
+    "info": {
+        "description": "Secure file attachments for Eloquent models: content-sniffed validation, private storage, tenant-scoped signed downloads, optional virus scanning and S3 presigned uploads.",
+        "title": "elgibor-solution/laravel-attachments",
+        "version": "1.x"
+    },
+    "openapi": "3.1.2",
+    "paths": {
+        "/api/attachments": {
+            "post": {
+                "description": "The model type must be listed in `attachments.attachables`, and the Gate `attachments.create` must allow it.\n\nRequires permission: `Attachments.Files.Create`.",
+                "operationId": "attachments.upload",
+                "requestBody": {
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "properties": {
+                                    "attachable_id": {
+                                        "maxLength": 64,
+                                        "type": "string"
+                                    },
+                                    "attachable_type": {
+                                        "maxLength": 64,
+                                        "type": "string"
+                                    },
+                                    "collection": {
+                                        "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "file": {
+                                        "contentMediaType": "application/octet-stream",
+                                        "format": "binary",
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "maxLength": 255,
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "required": [
+                                    "attachable_type",
+                                    "attachable_id",
+                                    "file"
+                                ],
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "data": {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        "errors": {
+                                            "type": "null"
+                                        },
+                                        "message": {
+                                            "const": "OK",
+                                            "type": "string"
+                                        },
+                                        "status": {
+                                            "const": 200,
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "message",
+                                        "data",
+                                        "errors"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "collection": {
+                                                            "type": "string"
+                                                        },
+                                                        "created_at": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "download_url": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "id": {
+                                                            "type": "string"
+                                                        },
+                                                        "mime": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "original_name": {
+                                                            "type": "string"
+                                                        },
+                                                        "sha256": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "size": {
+                                                            "type": [
+                                                                "integer",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "status": {
+                                                            "type": "string"
+                                                        },
+                                                        "uploaded_by": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "id",
+                                                        "collection",
+                                                        "original_name",
+                                                        "mime",
+                                                        "size",
+                                                        "sha256",
+                                                        "status",
+                                                        "uploaded_by",
+                                                        "created_at",
+                                                        "download_url"
+                                                    ],
+                                                    "type": "object"
+                                                },
+                                                "errors": {
+                                                    "type": "null"
+                                                },
+                                                "message": {
+                                                    "const": "Created",
+                                                    "type": "string"
+                                                },
+                                                "status": {
+                                                    "const": 201,
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "status",
+                                                "message",
+                                                "data",
+                                                "errors"
+                                            ],
+                                            "type": "object"
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "summary": "Upload a file (multipart) and attach it to a model",
+                "tags": [
+                    "Attachment"
+                ],
+                "x-permission": "Attachments.Files.Create"
+            }
+        },
+        "/api/attachments/presign": {
+            "post": {
+                "description": "Requires permission: `Attachments.Files.Create`.",
+                "operationId": "attachments.presign",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "properties": {
+                                    "attachable_id": {
+                                        "maxLength": 64,
+                                        "type": "string"
+                                    },
+                                    "attachable_type": {
+                                        "maxLength": 64,
+                                        "type": "string"
+                                    },
+                                    "collection": {
+                                        "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "name": {
+                                        "maxLength": 255,
+                                        "type": "string"
+                                    },
+                                    "size": {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                    }
+                                },
+                                "required": [
+                                    "attachable_type",
+                                    "attachable_id",
+                                    "name",
+                                    "size"
+                                ],
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "data": {
+                                            "properties": {
+                                                "expires_at": {
+                                                    "type": "string"
+                                                },
+                                                "id": {},
+                                                "upload": {
+                                                    "properties": {
+                                                        "headers": {
+                                                            "type": "string"
+                                                        },
+                                                        "method": {
+                                                            "const": "PUT",
+                                                            "type": "string"
+                                                        },
+                                                        "url": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "method",
+                                                        "url",
+                                                        "headers"
+                                                    ],
+                                                    "type": "object"
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "upload",
+                                                "expires_at"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        "errors": {
+                                            "type": "null"
+                                        },
+                                        "message": {
+                                            "const": "OK",
+                                            "type": "string"
+                                        },
+                                        "status": {
+                                            "const": 200,
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "message",
+                                        "data",
+                                        "errors"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "properties": {
+                                                "expires_at": {
+                                                    "type": "string"
+                                                },
+                                                "id": {},
+                                                "upload": {
+                                                    "properties": {
+                                                        "headers": {
+                                                            "type": "string"
+                                                        },
+                                                        "method": {
+                                                            "const": "PUT",
+                                                            "type": "string"
+                                                        },
+                                                        "url": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "method",
+                                                        "url",
+                                                        "headers"
+                                                    ],
+                                                    "type": "object"
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "upload",
+                                                "expires_at"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "expires_at": {
+                                                            "type": "string"
+                                                        },
+                                                        "id": {},
+                                                        "upload": {
+                                                            "properties": {
+                                                                "headers": {
+                                                                    "type": "string"
+                                                                },
+                                                                "method": {
+                                                                    "const": "PUT",
+                                                                    "type": "string"
+                                                                },
+                                                                "url": {
+                                                                    "type": "string"
+                                                                }
+                                                            },
+                                                            "required": [
+                                                                "method",
+                                                                "url",
+                                                                "headers"
+                                                            ],
+                                                            "type": "object"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "id",
+                                                        "upload",
+                                                        "expires_at"
+                                                    ],
+                                                    "type": "object"
+                                                },
+                                                "errors": {
+                                                    "type": "null"
+                                                },
+                                                "message": {
+                                                    "const": "Created",
+                                                    "type": "string"
+                                                },
+                                                "status": {
+                                                    "const": 201,
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "status",
+                                                "message",
+                                                "data",
+                                                "errors"
+                                            ],
+                                            "type": "object"
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationException"
+                    }
+                },
+                "summary": "Start a presigned upload: returns a PUT URL for the file, then call complete",
+                "tags": [
+                    "Attachment"
+                ],
+                "x-permission": "Attachments.Files.Create"
+            }
+        },
+        "/api/attachments/{attachment}": {
+            "get": {
+                "operationId": "attachments.show",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "attachment",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "collection": {
+                                                            "type": "string"
+                                                        },
+                                                        "created_at": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "download_url": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "id": {
+                                                            "type": "string"
+                                                        },
+                                                        "mime": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "original_name": {
+                                                            "type": "string"
+                                                        },
+                                                        "sha256": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "size": {
+                                                            "type": [
+                                                                "integer",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "status": {
+                                                            "type": "string"
+                                                        },
+                                                        "uploaded_by": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "id",
+                                                        "collection",
+                                                        "original_name",
+                                                        "mime",
+                                                        "size",
+                                                        "sha256",
+                                                        "status",
+                                                        "uploaded_by",
+                                                        "created_at",
+                                                        "download_url"
+                                                    ],
+                                                    "type": "object"
+                                                },
+                                                "errors": {
+                                                    "type": "null"
+                                                },
+                                                "message": {
+                                                    "const": "OK",
+                                                    "type": "string"
+                                                },
+                                                "status": {
+                                                    "const": 200,
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "status",
+                                                "message",
+                                                "data",
+                                                "errors"
+                                            ],
+                                            "type": "object"
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "data": {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        "errors": {
+                                            "type": "null"
+                                        },
+                                        "message": {
+                                            "const": "Created",
+                                            "type": "string"
+                                        },
+                                        "status": {
+                                            "const": 201,
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "message",
+                                        "data",
+                                        "errors"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    }
+                },
+                "summary": "Attachment metadata and a signed download URL",
+                "tags": [
+                    "Attachment"
+                ]
+            }
+        },
+        "/api/attachments/{attachment}/complete": {
+            "post": {
+                "description": "Requires permission: `Attachments.Files.Create`.",
+                "operationId": "attachments.complete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "attachment",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "collection": {
+                                                            "type": "string"
+                                                        },
+                                                        "created_at": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "download_url": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "id": {
+                                                            "type": "string"
+                                                        },
+                                                        "mime": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "original_name": {
+                                                            "type": "string"
+                                                        },
+                                                        "sha256": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "size": {
+                                                            "type": [
+                                                                "integer",
+                                                                "null"
+                                                            ]
+                                                        },
+                                                        "status": {
+                                                            "type": "string"
+                                                        },
+                                                        "uploaded_by": {
+                                                            "type": [
+                                                                "string",
+                                                                "null"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "id",
+                                                        "collection",
+                                                        "original_name",
+                                                        "mime",
+                                                        "size",
+                                                        "sha256",
+                                                        "status",
+                                                        "uploaded_by",
+                                                        "created_at",
+                                                        "download_url"
+                                                    ],
+                                                    "type": "object"
+                                                },
+                                                "errors": {
+                                                    "type": "null"
+                                                },
+                                                "message": {
+                                                    "const": "OK",
+                                                    "type": "string"
+                                                },
+                                                "status": {
+                                                    "const": 200,
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "status",
+                                                "message",
+                                                "data",
+                                                "errors"
+                                            ],
+                                            "type": "object"
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "data": {
+                                            "properties": {
+                                                "collection": {
+                                                    "type": "string"
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "download_url": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "mime": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "original_name": {
+                                                    "type": "string"
+                                                },
+                                                "sha256": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "size": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "status": {
+                                                    "type": "string"
+                                                },
+                                                "uploaded_by": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "collection",
+                                                "original_name",
+                                                "mime",
+                                                "size",
+                                                "sha256",
+                                                "status",
+                                                "uploaded_by",
+                                                "created_at",
+                                                "download_url"
+                                            ],
+                                            "type": "object"
+                                        },
+                                        "errors": {
+                                            "type": "null"
+                                        },
+                                        "message": {
+                                            "const": "Created",
+                                            "type": "string"
+                                        },
+                                        "status": {
+                                            "const": 201,
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "message",
+                                        "data",
+                                        "errors"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/AuthorizationException"
+                    }
+                },
+                "summary": "Complete a presigned upload (only its uploader): verifies size, content type and hash",
+                "tags": [
+                    "Attachment"
+                ],
+                "x-permission": "Attachments.Files.Create"
+            }
+        },
+        "/api/attachments/{attachment}/download": {
+            "get": {
+                "description": "Use the `download_url` from the metadata endpoint as is. 403 for a bad or expired signature or a denied Gate,\n404 for another tenant's file, 423 while the file is not clean.",
+                "operationId": "attachments.download",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "attachment",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Expiry (Unix time), part of the signed URL.",
+                        "in": "query",
+                        "name": "expires",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "URL signature.",
+                        "in": "query",
+                        "name": "signature",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Show images and PDFs inline (sandboxed); other types always download.",
+                        "in": "query",
+                        "name": "inline",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "302": {
+                        "description": "",
+                        "headers": {
+                            "Location": {
+                                "required": true,
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/AuthenticationException"
+                    }
+                },
+                "summary": "Download (signed, expiring URL). Re-checks tenant and the `attachments.view` Gate",
+                "tags": [
+                    "Attachment"
+                ]
+            }
+        }
+    },
+    "security": [
+        {
+            "bearerAuth": []
+        }
+    ]
+}

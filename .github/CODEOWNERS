@@ -1,0 +1,7 @@
+# Security-sensitive paths: validation and storage, download authorization, scanning, routes.
+* @elgibor-solution
+/src/AttachmentManager.php @elgibor-solution
+/src/Http/ @elgibor-solution
+/src/Scanning/ @elgibor-solution
+/routes/ @elgibor-solution
+/config/ @elgibor-solution

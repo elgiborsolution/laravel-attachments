@@ -1,0 +1,82 @@
+{
+    "name": "elgibor-solution/laravel-attachments",
+    "description": "Secure file attachments for Eloquent models: content-sniffed validation, private storage, tenant-scoped signed downloads, optional virus scanning and S3 presigned uploads.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "laravel",
+        "elgibor",
+        "attachments",
+        "uploads",
+        "files"
+    ],
+    "require": {
+        "php": "^8.3",
+        "ext-fileinfo": "*",
+        "elgibor-solution/laravel-support": "^1.1",
+        "illuminate/auth": "^12.0|^13.0",
+        "illuminate/bus": "^12.0|^13.0",
+        "illuminate/console": "^12.0|^13.0",
+        "illuminate/contracts": "^12.0|^13.0",
+        "illuminate/database": "^12.0|^13.0",
+        "illuminate/events": "^12.0|^13.0",
+        "illuminate/filesystem": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/queue": "^12.0|^13.0",
+        "illuminate/routing": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "illuminate/validation": "^12.0|^13.0",
+        "symfony/mime": "^7.0|^8.0"
+    },
+    "require-dev": {
+        "dedoc/scramble": "0.13.55",
+        "larastan/larastan": "^3.0",
+        "league/flysystem-aws-s3-v3": "^3.0",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "suggest": {
+        "league/flysystem-aws-s3-v3": "S3-compatible disks: redirect downloads to temporary URLs and presigned uploads"
+    },
+    "autoload": {
+        "psr-4": {
+            "ElgiborSolution\\Attachments\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "ElgiborSolution\\Attachments\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "1.x-dev"
+        },
+        "laravel": {
+            "providers": [
+                "ElgiborSolution\\Attachments\\AttachmentsServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "bench": "phpunit --group performance --no-coverage",
+        "analyse": "phpstan analyse --memory-limit=1G",
+        "lint": [
+            "@php vendor/bin/esol-lint readme README.md",
+            "@php vendor/bin/esol-lint money src"
+        ],
+        "openapi": "php tools/openapi.php",
+        "openapi:check": "php tools/openapi.php --check"
+    },
+    "scripts-descriptions": {
+        "bench": "Measure upload throughput and download time-to-first-byte",
+        "openapi": "Regenerate docs/openapi.json",
+        "openapi:check": "Fail if docs/openapi.json is out of date"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
