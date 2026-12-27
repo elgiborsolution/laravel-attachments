@@ -8,6 +8,8 @@ use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Storage;
+use League\Flysystem\UnableToListContents;
 
 /**
  * With database-per-tenant tenancy, run it inside each tenant (e.g. tenants:run), never only in the central
@@ -60,7 +62,38 @@ class PruneCommand extends Command
         }
 
         $this->info(($pretend ? 'Would purge' : 'Purged')." {$purged} attachment(s).");
+        $staged = $this->pruneStaging($pretend);
+        $this->info(($pretend ? 'Would delete' : 'Deleted')." {$staged} stale staging object(s).");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Staged uploads (`_incoming/`) older than the upload URL lifetime that no unfinished upload row still needs:
+     * leftovers of rejected or purged uploads, or a form replayed after complete. Listed lazily.
+     */
+    private function pruneStaging(bool $pretend): int
+    {
+        $disk = Storage::disk((string) config('attachments.disk'));
+        $cutoff = now()->subSeconds(max(1, (int) config('attachments.url_ttl', 300)))->getTimestamp();
+        $deleted = 0;
+        try {
+            foreach ($disk->getDriver()->listContents('_incoming', true) as $item) {
+                if (! $item->isFile() || ($item->lastModified() ?? PHP_INT_MAX) >= $cutoff) {
+                    continue;
+                }
+                if (Attachment::query()->whereKey(basename($item->path()))->whereNull('sha256')->exists()) {
+                    continue; // still awaiting complete: expires with its row after a day
+                }
+                if (! $pretend) {
+                    $disk->delete($item->path());
+                }
+                $deleted++;
+            }
+        } catch (UnableToListContents) {
+            // no staging prefix yet
+        }
+
+        return $deleted;
     }
 }

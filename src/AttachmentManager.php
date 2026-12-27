@@ -16,6 +16,7 @@ use ElgiborSolution\Attachments\Scanning\Scanner;
 use ElgiborSolution\Support\Tenancy\TenantResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Aws\S3\PostObjectV4;
 use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Http\UploadedFile;
@@ -180,6 +181,9 @@ class AttachmentManager
 
         try {
             $result = DB::connection($attachment->getConnectionName())->transaction(function () use ($attachment, $storage, &$local, &$written, &$staging) {
+                // lock order as in createCounted(): parent row, then the attachment row, then count
+                $rules = $this->rules($attachment->collection);
+                $parent = $rules['max_files'] !== null ? $this->lockParentOf($attachment) : null;
                 $locked = Attachment::query()->whereKey($attachment->getKey())->lockForUpdate()->first();
                 if ($locked === null) {
                     throw new AttachmentRejected('The upload was not found.');
@@ -187,9 +191,11 @@ class AttachmentManager
                 if (! $locked->awaitingUpload()) {
                     return [$locked, false]; // already completed: idempotent
                 }
-                $staging = (string) ($locked->meta['staging'] ?? '');
-                $rules = $this->rules($locked->collection);
-                if ($staging === '' || ! $storage->exists($staging)) {
+                $staging = is_string($locked->meta['staging'] ?? null) && $locked->meta['staging'] !== '' ? $locked->meta['staging'] : null;
+                if ($parent !== null) {
+                    $this->checkCount($parent, $locked->collection, $rules['max_files']);
+                }
+                if ($staging === null || ! $storage->exists($staging)) {
                     $staging = null;
                     throw new AttachmentRejected('The uploaded file was not found.');
                 }
@@ -591,7 +597,7 @@ class AttachmentManager
     {
         return DB::connection((new Attachment)->getConnectionName())->transaction(function () use ($row, $model, $maxFiles, $before) {
             if ($maxFiles !== null) {
-                $model->newQueryWithoutScopes()->whereKey($model->getKey())->lockForUpdate()->first();
+                $this->lockParent($model);
                 $this->checkCount($model, (string) $row['collection'], $maxFiles);
             }
             if ($before !== null && ($row = $before($row)) === null) {
@@ -625,6 +631,39 @@ class AttachmentManager
         });
     }
 
+    /**
+     * Lock the parent row inside the current attachments transaction. shortcut: a parent on another connection
+     * than the attachments table cannot be locked in this transaction, so max_files is then checked without it
+     * (concurrent uploads may overshoot); keep both tables on one connection to get the lock.
+     */
+    protected function lockParent(Model $model): void
+    {
+        $connection = fn (?string $name) => $name ?? DB::getDefaultConnection();
+        if ($connection($model->getConnectionName()) === $connection((new Attachment)->getConnectionName())) {
+            $model->newQueryWithoutScopes()->whereKey($model->getKey())->lockForUpdate()->first();
+        }
+    }
+
+    /** The (locked) parent of an attachment, or null when it is gone (prune handles orphans). */
+    protected function lockParentOf(Attachment $attachment): ?Model
+    {
+        $class = Relation::getMorphedModel($attachment->attachable_type) ?? $attachment->attachable_type;
+        if (! is_subclass_of($class, Model::class)) {
+            return null;
+        }
+        $parent = (new $class)->newQueryWithoutScopes()->whereKey($attachment->attachable_id)->first();
+        if (! $parent instanceof Model) {
+            return null;
+        }
+        $this->lockParent($parent);
+
+        return $parent;
+    }
+
+    /**
+     * shortcut: counted without a lock, so simultaneous presigns of one user can exceed the cap by the number
+     * of concurrent requests; it bounds abuse, it is not an exact quota.
+     */
     protected function checkPendingPresigns(?string $uploadedBy): void
     {
         $max = config('attachments.max_pending_presigns', 20);
@@ -664,7 +703,8 @@ class AttachmentManager
     {
         return match (true) {
             $tenant === null || $tenant === '' => '_',
-            preg_match('/^[A-Za-z0-9_-]{1,64}$/', $tenant) === 1 => $tenant,
+            // never starting with "_": "_" is the no-tenant segment and "_incoming" the staging prefix
+            preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/', $tenant) === 1 => $tenant,
             default => 'h-'.substr(hash('sha256', $tenant), 0, 32),
         };
     }
@@ -673,9 +713,27 @@ class AttachmentManager
     public function tenantOfModel(Model $model): ?string
     {
         $attribute = config('attachments.tenant_attribute', 'tenant_id');
-        $value = is_string($attribute) && $attribute !== '' ? $model->getAttribute($attribute) : null;
+        if (! is_string($attribute) || $attribute === '') {
+            return null;
+        }
+        // a model loaded with select() lacks the column: read it, so the wrong tenant is never stored
+        if ($model->exists && ! array_key_exists($attribute, $model->getAttributes()) && $this->hasColumn($model, $attribute)) {
+            $value = $model->newQueryWithoutScopes()->whereKey($model->getKey())->value($attribute);
+        } else {
+            $value = $model->getAttribute($attribute);
+        }
 
         return $value === null || $value === '' ? null : (string) $value;
+    }
+
+    /** @var array<string, bool> */
+    private array $columns = [];
+
+    private function hasColumn(Model $model, string $column): bool
+    {
+        $key = $model->getConnectionName().'|'.$model->getTable().'|'.$column;
+
+        return $this->columns[$key] ??= $model->getConnection()->getSchemaBuilder()->hasColumn($model->getTable(), $column);
     }
 
     /**

@@ -27,3 +27,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   targets models of the current tenant; per-attachable `collections`; `max_pending_presigns`.
 - Inline previews always stream through PHP; config `redirect_ttl` (60 s) for S3 redirects.
 - `attachments:prune --older-than --pretend`; scan job `failed()` hook; index on `deleted_at`.
+- `complete` re-checks `max_files` under the parent-row lock; prune deletes stale unreferenced `_incoming/`
+  objects; tenant keys starting with `_` are hashed in paths; partially loaded models read their tenant column.

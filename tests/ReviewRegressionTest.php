@@ -217,4 +217,73 @@ class ReviewRegressionTest extends TestCase
         app(AttachmentManager::class)->purge($a);
         Storage::disk('local')->assertExists($b->path);
     }
+
+    // --- round 2 -------------------------------------------------------------------------------
+
+    public function test_max_files_bypass_via_presign_then_complete(): void
+    {
+        $this->uploadApi();
+        Gate::define('attachments.view', fn () => true);
+        config(['attachments.attachables' => ['post' => Post::class], 'attachments.collections.invoices.max_files' => 1]);
+        Storage::disk('local')->buildTemporaryUploadUrlsUsing(fn ($path, $exp) => ['url' => 'https://u.test/'.$path, 'headers' => []]);
+        $this->actingAs($this->user('acme', 3), 'api');
+        $post = Post::query()->create(['title' => 'p']);
+        $ids = [];
+        for ($i = 0; $i < 3; $i++) {
+            $ids[] = (string) $this->postJson('/api/attachments/presign', ['attachable_type' => 'post', 'attachable_id' => (string) $post->id,
+                'collection' => 'invoices', 'name' => 'a.pdf', 'size' => strlen(Files::pdf())])->assertCreated()->json('id');
+        }
+        $statuses = [];
+        foreach ($ids as $id) {
+            $staging = (string) Attachment::query()->findOrFail($id)->meta['staging'];
+            Storage::disk('local')->put($staging, Files::pdf());
+            $statuses[] = $this->postJson("/api/attachments/{$id}/complete")->status();
+            if (end($statuses) === 422) {
+                Storage::disk('local')->assertMissing($staging);
+                $this->assertNull(Attachment::withTrashed()->find($id));
+            }
+        }
+
+        $this->assertSame([200, 422, 422], $statuses);
+        $this->assertSame(1, $post->attachments('invoices')->count());
+        $this->postJson("/api/attachments/{$ids[0]}/complete")->assertOk(); // the completed one stays idempotent
+    }
+
+    public function test_tenant_keys_starting_with_an_underscore_never_share_reserved_prefixes(): void
+    {
+        $m = app(AttachmentManager::class);
+
+        $this->assertStringStartsWith('h-', $m->path('_incoming', 'X'));
+        $this->assertStringStartsWith('h-', $m->path('_', 'X'));
+        $this->assertStringStartsWith('_/', $m->path(null, 'X'));
+        $this->assertStringStartsWith('acme_1/', $m->path('acme_1', 'X'));
+    }
+
+    public function test_a_partially_loaded_model_still_uses_its_stored_tenant(): void
+    {
+        $invoice = Invoice::query()->create(['title' => 'i', 'tenant_id' => 'globex']);
+        $partial = Invoice::query()->select('id', 'title')->findOrFail($invoice->id);
+
+        $this->assertSame('globex', $partial->attach($this->pdf())->tenant_id);
+        $this->expectException(TenantMismatch::class);
+        app(TenantResolver::class)->runAs('acme', fn () => $partial->attach($this->pdf()));
+    }
+
+    public function test_prune_lists_staging_and_removes_unreferenced_objects_past_the_upload_ttl(): void
+    {
+        Storage::disk('local')->buildTemporaryUploadUrlsUsing(fn ($path, $exp) => ['url' => 'x', 'headers' => []]);
+        $pending = app(AttachmentManager::class)->presign(Post::query()->create(['title' => 'p']), 'default', 'a.pdf', 10, 'u1')['attachment'];
+        Storage::disk('local')->put((string) $pending->meta['staging'], 'half');      // still awaiting complete
+        Storage::disk('local')->put('_incoming/acme/01ORPHANEDSTAGINGOBJECT000', 'x');   // its row is gone
+        Storage::disk('local')->put('_incoming/acme/01FRESHSTAGINGOBJECT000000', 'x');
+        touch(Storage::disk('local')->path('_incoming/acme/01ORPHANEDSTAGINGOBJECT000'), time() - 600);
+        touch(Storage::disk('local')->path((string) $pending->meta['staging']), time() - 600);
+
+        $this->artisan('attachments:prune', ['--pretend' => true])->expectsOutput('Would delete 1 stale staging object(s).');
+        $this->artisan('attachments:prune')->expectsOutput('Deleted 1 stale staging object(s).');
+
+        Storage::disk('local')->assertMissing('_incoming/acme/01ORPHANEDSTAGINGOBJECT000');
+        Storage::disk('local')->assertExists('_incoming/acme/01FRESHSTAGINGOBJECT000000');
+        Storage::disk('local')->assertExists((string) $pending->meta['staging']);
+    }
 }

@@ -51,7 +51,7 @@ class Invoice extends Model
 | `permissions.create` | `Attachments.Files.Create` | Ability for the upload routes. |
 | `tenant_attribute` | `tenant_id` | Model attribute holding the tenant key (see "Tenants" below). `null` = models carry no tenant. |
 | `attachables` | `[]` | Models the upload API may target: `alias => Model::class`, or `alias => ['model' => Model::class, 'collections' => ['invoices']]` to limit the collections. Empty means the upload API accepts nothing. |
-| `max_pending_presigns` | `20` | Unfinished presigned uploads one user may hold (`null` = no limit). |
+| `max_pending_presigns` | `20` | Unfinished presigned uploads one user may hold (`null` = no limit). It is counted without a lock, so simultaneous requests can exceed it by their number. |
 | `url_ttl` | `300` (`ATTACHMENTS_URL_TTL`) | Lifetime of a download URL in seconds. |
 | `redirect_ttl` | `60` (`ATTACHMENTS_REDIRECT_TTL`) | Lifetime of the S3 temporary URL a download redirects to. |
 | `delivery` | `auto` (`ATTACHMENTS_DELIVERY`) | `auto` (S3 disks redirect, other disks stream), `stream`, `redirect`, `x-accel-redirect`, `x-sendfile`. Inline previews always stream through PHP. |
@@ -98,6 +98,7 @@ class Invoice extends Model
    tenant instead of none.
 
 When the model has a tenant and the resolved tenant differs, `attach()` throws `Exceptions\TenantMismatch` (403).
+A model loaded without its tenant column (`select()`) has the value read from the database first.
 The upload API answers 404 for a target model of another tenant.
 
 ### HTTP API
@@ -132,7 +133,11 @@ Presigned flow:
    staging key again later changes nothing. If any check fails, the staged object and the row are deleted.
    Calling `complete` again returns the finished attachment; concurrent calls are serialized by a row lock.
 
-Unfinished uploads expire after a day through `attachments:prune`. Add an S3 lifecycle rule on the `_incoming/`
+`max_files` is checked again in `complete`, under the same parent-row lock as direct uploads, so presigned uploads
+cannot overfill a collection.
+
+Unfinished uploads expire after a day through `attachments:prune`. It also lists `_incoming/` and deletes staged
+objects older than `url_ttl` that no unfinished upload still needs. Add an S3 lifecycle rule on the `_incoming/`
 prefix (for example, expire after 2 days) as a second line of defence.
 
 ### Download authorization (`attachments.view`)
@@ -163,8 +168,8 @@ The tenant check runs before the Gate, so a file from another tenant always answ
   reliably. Allowing `application/zip` accepts every zip, including Java archives and zipped HTML.
 - **Image limits:** the package reads image dimensions from the header and enforces `max_pixels`, which protects
   against decompression bombs.
-- **Storage paths:** a path is `{tenant}/{yyyy}/{mm}/{ulid}`. It never contains the client's file name, and tenant
-  keys with other characters are hashed into the path. Download names are stripped of path, control and
+- **Storage paths:** a path is `{tenant}/{yyyy}/{mm}/{ulid}`. It never contains the client's file name. Tenant
+  keys with other characters, or starting with `_` (reserved for `_` and `_incoming/`), are hashed into the path. Download names are stripped of path, control and
   bidirectional-override characters, and sent as an RFC 5987 `filename*`.
 - **Response headers:** every download sends `X-Content-Type-Options: nosniff` and `Cache-Control: private,
   no-store`. Inline display applies only to images and PDFs, and sends `Content-Security-Policy: sandbox`.
@@ -179,6 +184,10 @@ The tenant check runs before the Gate, so a file from another tenant always answ
 - **Upload API:** the upload API only targets models listed in `attachables` (optionally with their allowed
   collections) that belong to the current tenant. It also needs the permission and the `attachments.create`
   Gate, which receives the collection.
+- **`max_files` under concurrency:** the count and the insert run while the parent row is locked. When the parent
+  model uses a different database connection than the `attachments` table, that lock cannot be taken in the same
+  transaction, and concurrent uploads may exceed `max_files`. Keep both tables on one connection when the limit
+  matters.
 - **Labels:** file names are stored as plain text. Escape them when you render them.
 
 ### Scanning
