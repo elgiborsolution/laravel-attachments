@@ -263,15 +263,15 @@ files, which content sniffing rejects. Use `createWithContent()` with real file 
   first 256 KB.
 - Local downloads stream in 64 KB chunks. S3 downloads redirect, so PHP serves no bytes.
 
-Benchmark (`composer bench`): Intel Xeon Gold 6138 @ 2.0 GHz (2 vCPU VM), PHP 8.4, SQLite, local disk, in-process
-Testbench kernel.
+Benchmark (`composer bench`) on 1.0.0: Intel Xeon Gold 6138 @ 2.0 GHz (2 vCPU VM, 1-minute load average below 2),
+PHP 8.4, SQLite, local disk, in-process Testbench kernel.
 
 | Measure | p50 | p95 |
 |---|---|---|
-| Upload a 10 MB file (sniff + sha256 + write) | 77 ms (129 MB/s) | 130 ms |
+| Upload a 10 MB file (sniff + sha256 + write) | 73 ms (136 MB/s) | 101 ms |
 | Peak extra memory during a 10 MB upload | +0.8 MB | |
-| Download time-to-first-byte, local stream (10 MB file) | 1.7 ms | 4.6 ms |
-| Download time-to-first-byte, S3 redirect (302 to presigned URL) | 2.1 ms | 5.0 ms |
+| Download time-to-first-byte, local stream (10 MB file) | 1.5 ms | 2.7 ms |
+| Download time-to-first-byte, S3 redirect (302 to presigned URL) | 2.0 ms | 2.8 ms |
 
 Median of 3 runs; 10 uploads and 200 downloads per run. The time-to-first-byte figures include routing, authentication, the tenant and Gate checks and the attachment
 lookup.
